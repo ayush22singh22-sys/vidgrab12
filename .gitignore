@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+venv/
+.venv/
+
+# Build output
+build/
+dist/
+installer/VidGrab.exe
+
+# Editors and OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# VidGrab data and logs
+.downloaded_records.json
+.vidgrab/
+*.log
+
+# Personal shortcuts for this computer
+*.vbs
