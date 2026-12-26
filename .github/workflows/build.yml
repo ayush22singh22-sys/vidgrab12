@@ -1,0 +1,90 @@
+name: Build
+
+# Every push builds the installer and tries it on a real Windows machine.
+# When VERSION in ui.py is new, a push to main also publishes it as a release.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq nsis gcc-mingw-w64-x86-64 ffmpeg libegl1 libxkbcommon0 libdbus-1-3
+          pip install -q -r requirements.txt pytest
+      - run: python -m pytest -q
+      - run: python installer/build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VidGrab-Setup
+          path: dist/VidGrab-Setup.exe
+          compression-level: 0
+
+  windows:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: VidGrab-Setup
+      - name: Install, start, download, uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = "$env:LOCALAPPDATA\Programs\VidGrab"
+          $p = Start-Process .\VidGrab-Setup.exe /S -Wait -PassThru
+          if ($p.ExitCode) { throw "Setup failed: $($p.ExitCode)" }
+          if (!(Test-Path "$([Environment]::GetFolderPath('Desktop'))\VidGrab.lnk")) { throw 'No desktop shortcut' }
+
+          $app = Start-Process "$dir\VidGrab.exe" -PassThru
+          $title = ''
+          foreach ($i in 1..60) { Start-Sleep 1; $app.Refresh(); $title = $app.MainWindowTitle; if ($title -or $app.HasExited) { break } }
+          Get-Content "$env:LOCALAPPDATA\VidGrab\*.log" -ErrorAction SilentlyContinue
+          if ($title -ne 'VidGrab') { throw "The window did not open (title: '$title')" }
+          Stop-Process $app -Force; $app.WaitForExit()
+
+          & "$dir\runtime\python.exe" tests\smoke_installed.py $dir window.png
+          if ($LASTEXITCODE) { throw 'The installed app does not download' }
+
+          Start-Process "$dir\Uninstall.exe" "/S _?=$dir" -Wait
+          if (Test-Path "$dir\app") { throw 'Uninstall left files behind' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window
+          path: window.png
+          if-no-files-found: ignore
+
+  release:
+    needs: windows
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: VidGrab-Setup
+      - run: |
+          version=$(sed -n "s/^VERSION = '\(.*\)'/\1/p" ui.py)
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "v$version is already released"; exit 0
+          fi
+          gh release create "v$version" VidGrab-Setup.exe --target "$GITHUB_SHA" \
+            --title "VidGrab $version" --notes "Download **VidGrab-Setup.exe** and open it. Windows 10 or 11, 64-bit."
